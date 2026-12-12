@@ -1,4 +1,3 @@
-    import sqlite3
 from data.gen_data import build_db
 from veil import catalog
 
