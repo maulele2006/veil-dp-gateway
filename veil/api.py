@@ -9,6 +9,7 @@ from veil.executor import open_readonly
 from veil.ledger import Ledger, BudgetExceeded, UnknownAnalyst
 from veil.lexer import LexError
 from veil.parser import ParseError
+from veil.cache import QueryCache
 from veil.pipeline import answer
 
 
@@ -27,6 +28,7 @@ def create_app(data_path=None, ledger_path=None, admin_key=None):
     ledger_path = ledger_path or os.environ.get("VEIL_LEDGER", "ledger.db")
     admin_key = admin_key or os.environ.get("VEIL_ADMIN_KEY")
     ledger = Ledger(ledger_path)
+    cache = QueryCache(ledger_path)
     app = FastAPI(title="Veil: differentially private SQL gateway")
 
     def need_analyst(x_analyst_id):
@@ -66,7 +68,7 @@ def create_app(data_path=None, ledger_path=None, admin_key=None):
         who = need_analyst(x_analyst_id)
         conn = open_readonly(data_path)   # read-only: this code path cannot change the data
         try:
-            return answer(req.sql, who, req.epsilon, ledger, conn)
+            return answer(req.sql, who, req.epsilon, ledger, conn, cache)
         except (LexError, ParseError) as e:
             raise HTTPException(400, {
                 "error": "syntax error", "message": str(e), "position": getattr(e, "pos", None),

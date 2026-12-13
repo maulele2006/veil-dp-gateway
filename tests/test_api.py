@@ -83,7 +83,7 @@ def test_disallowed_query_is_400(client):
 def test_over_budget_is_429(client):
     make_analyst(client, eps=1.0)
     assert ask(client, "SELECT COUNT(*) FROM patients", eps=0.8).status_code == 200
-    assert ask(client, "SELECT COUNT(*) FROM patients", eps=0.8).status_code == 429
+    assert ask(client, "SELECT COUNT(*) FROM patients WHERE age > 30", eps=0.8).status_code == 429
 
 
 def test_unknown_analyst_is_404(client):

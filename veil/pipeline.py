@@ -4,6 +4,7 @@ from veil.rewriter import build_parts
 from veil.executor import execute_exact
 from veil.noise import noisy_value
 from veil.catalog import get_column
+from veil.cache import make_key
 
 
 def _combine(query, noisy):
@@ -31,12 +32,19 @@ def _combine(query, noisy):
     return out
 
 
-def answer(sql, analyst_id, epsilon, ledger, conn):
+def answer(sql, analyst_id, epsilon, ledger, conn, cache=None):
     """Answer one SQL query with differential privacy. Returns a dict."""
     query = parse(sql)                 # bad syntax -> error, nothing is spent
     validate(query)                    # bad meaning -> error, nothing is spent
     parts = build_parts(query)
     eps_part = epsilon / len(parts)    # split epsilon across the numbers we must release
+
+    key = None
+    if cache is not None:
+        key = make_key(analyst_id, query, epsilon)
+        hit = cache.get(analyst_id, key)
+        if hit is not None:            # same question again: same answer, no cost
+            return {"epsilon_charged": 0.0, "rows": hit["rows"], "cached": True}
 
     ledger.reserve(analyst_id, epsilon, detail=sql)   # raises BudgetExceeded if too costly
     try:
@@ -48,4 +56,7 @@ def answer(sql, analyst_id, epsilon, ledger, conn):
     except BaseException:
         ledger.refund(analyst_id, epsilon, detail="query failed: " + sql)
         raise
-    return {"epsilon_charged": epsilon, "rows": rows}
+
+    if cache is not None:
+        cache.put(analyst_id, key, {"rows": rows})
+    return {"epsilon_charged": epsilon, "rows": rows, "cached": False}
