@@ -2,6 +2,9 @@ from veil.ast_nodes import Query
 from veil.catalog import TABLE, K, get_column, CatalogError
 
 
+MAX_LITERAL = 10**12
+
+
 class AnalysisError(Exception):
     pass
 
@@ -38,6 +41,8 @@ def validate(query: Query) -> None:
         if column.role == "numeric":
             if not isinstance(cond.value, int):
                 raise AnalysisError("expected a number for " + cond.column)
+            if abs(cond.value) > MAX_LITERAL:
+                raise AnalysisError("number too large for " + cond.column)
         else:
             if not isinstance(cond.value, str):
                 raise AnalysisError("expected text for " + cond.column)
