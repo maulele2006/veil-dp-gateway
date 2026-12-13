@@ -83,7 +83,7 @@ curl -s -X POST localhost:8000/query -H "X-Analyst-Id: shreya" -H "Content-Type:
 # {"epsilon_charged":0.5,"rows":[{"group":null,"values":{"count":86983}}],"cached":false}
 ```
 
-## Testing (136 tests)
+## Testing (139 tests)
 
 - **Brute-force sensitivity oracle:** for 8 query shapes, remove each person from a small dataset one at a time and check no answer changes by more than the computed sensitivity.
 - **Statistical noise tests:** mean, variance against the exact formula, P(noise = 0), and the neighbour-ratio test (output probabilities differ by at most e^ε).
@@ -102,7 +102,7 @@ cd veil-dp-gateway
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python -m data.gen_data            # builds the synthetic patient database
-pytest -q                          # 136 tests
+pytest -q                          # 139 tests
 python -m attacks.run_attacks      # reproduces the attack table
 python -m experiments.ml_curve     # reproduces the ML sweeps
 python -m experiments.make_plots   # redraws the charts in docs/
@@ -122,7 +122,7 @@ veil/pipeline.py, api.py                 end-to-end flow and FastAPI server
 veil/private_nb.py                       Naive Bayes trained through Veil
 data/gen_data.py                         synthetic patients with one planted target
 attacks/, experiments/, docs/            attack harness, ML sweeps, charts
-tests/                                   136 tests
+tests/                                   139 tests
 ```
 
 ## Limitations (honest list)
