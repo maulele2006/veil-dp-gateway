@@ -1,5 +1,5 @@
 from veil.ast_nodes import Query
-from veil.catalog import TABLE, get_column, CatalogError
+from veil.catalog import TABLE, K, get_column, CatalogError
 
 
 class AnalysisError(Exception):
@@ -19,24 +19,20 @@ def _col(name):
 
 def validate(query: Query) -> None:
     """Raise AnalysisError if the query breaks a rule. Return None if it is fine."""
-    # Rule 1: only our one table
     if query.table != TABLE:
         raise AnalysisError("unknown table: " + query.table)
 
-    # Rule 4: SUM and AVG need a numeric column
     for agg in query.aggregates:
         if agg.column is not None:
             column = _col(agg.column)
             if column.role != "numeric":
                 raise AnalysisError("needs a numeric column: " + agg.column)
 
-    # Rule 5: GROUP BY needs a categorical column (public list of values)
     if query.group_by is not None:
         column = _col(query.group_by)
         if column.role != "categorical":
             raise AnalysisError("cannot group by: " + query.group_by)
 
-    # Rules 6 and 7: check each WHERE condition
     for cond in query.conditions:
         column = _col(cond.column)
         if column.role == "numeric":
@@ -47,3 +43,20 @@ def validate(query: Query) -> None:
                 raise AnalysisError("expected text for " + cond.column)
             if cond.op not in ("=", "!="):
                 raise AnalysisError("only = and != allowed for " + cond.column)
+
+
+def sensitivities(agg):
+    """Return a list of (name, delta) for one aggregate.
+    COUNT -> [("count", d)], SUM -> [("sum", d)], AVG -> [("sum", d1), ("count", d2)]"""
+    func = agg.func.upper()
+    if func == "COUNT":
+        return [("count", K)]
+
+    column = get_column(agg.column)
+    sum_delta = K * max(abs(column.lo), abs(column.hi))
+
+    if func == "SUM":
+        return [("sum", sum_delta)]
+    if func == "AVG":
+        return [("sum", sum_delta), ("count", K)]
+    raise AnalysisError("unknown aggregate: " + agg.func)
