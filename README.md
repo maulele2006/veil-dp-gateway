@@ -1,140 +1,87 @@
-# Veil: a differentially private SQL gateway
+# Veil
 
-Analysts need statistics from sensitive data. Exact answers leak individuals. Veil sits between the analyst and the database, accepts a small SQL dialect, and returns **noisy answers with a mathematical privacy guarantee**, while enforcing a per-analyst **privacy budget** that cannot be overspent, even under 50 concurrent requests.
+A small privacy guard for databases.
 
-Built from scratch in Python (lexer, parser, query analyzer, noise generator, budget ledger, API server). No privacy library is used.
+Say a hospital wants researchers to run statistics on its patient records. Exact answers can give away individual people, so the hospital can't just hand them out. Veil sits in the middle. Researchers send it SQL (a limited version of it), and Veil answers with a little random noise added. It also keeps a "privacy budget" for each researcher and stops answering once the budget is used up. The noise is sized using differential privacy, which puts a mathematical limit on how much any answer can reveal about one person.
+
+I wanted a project that mixed databases, security and a bit of machine learning, and wasn't another web app. Everything is written from scratch in Python, with no privacy library.
+
+**How it was built:** with Claude as a coding assistant, one step at a time. I ran every step, and the project includes attacks written to break it. If something here looks too clean, ask me about it. I can explain it.
 
 ![Attack results](docs/attacks.png)
 
-## Why exact answers and "obvious" defences fail
+## Does it actually protect anyone?
 
-I planted one person in a synthetic patient dataset (age 41, zip 560, rare diagnosis) and wrote three attacks that try to learn whether they are in the data. Numbers are the attacker's accuracy (50% = coin flip):
+The test data has one planted person (age 41, zip 560, rare diagnosis). I wrote three attacks that try to work out whether that person is in the data. The numbers are how often the attacker guesses right. 50% is a coin flip, so 50% means the attacker learned nothing.
 
-| Attack | Exact answers | Hide counts < 5 | Naive noise | **Veil (total ε = 1)** |
+| Attack | Exact answers | Hide counts under 5 | A little noise | Veil |
 |---|---|---|---|---|
-| Direct probe | 100% | 50% | 71% | **64%** |
-| Differencing | 100% | **100%** | 63% | **54%** |
-| Averaging 200 repeats | 100% | 50% | **100%** | **56%** |
+| Ask directly | 100% | 50% | 71% | 64% |
+| Differencing | 100% | 100% | 63% | 54% |
+| Repeat and average | 100% | 50% | 100% | 56% |
 
-- **Hiding small counts** stops the direct probe but not *differencing*: two harmless-looking big counts, subtracted, isolate one person.
-- **Naive noise** looks safe for one query but falls to *averaging*: repeat the query and the noise cancels.
-- **Veil** stays under its proven limit. With total ε = 1, no attacker can beat e^ε / (1 + e^ε) = 73% accuracy. Measured numbers are a few points above the true value because the simulated attacker picks its best cutoff on the same samples.
+What the table shows:
+- Hiding small counts stops the direct question, but **differencing** beats it. Ask for two big counts that look harmless, subtract them, and one person falls out.
+- A little noise looks safe for one query, but if you repeat the query 200 times and average, the noise cancels out.
+- Veil stays near a coin flip. With a total privacy budget of 1, the theory says no attacker can do better than 73%. The measured numbers run a bit high because the simulated attacker picks its best cutoff on the same data it's scored on.
 
-## How it works
+## How a query is handled
 
-```
-SQL text
-  -> lexer -> parser (strict grammar, hand-written)       reject anything unexpected
-  -> analyzer: rules + sensitivity                        reject unsafe columns/operators
-  -> cache lookup (analyst, normalized query, epsilon)    repeat questions are free, same answer
-  -> ledger: reserve epsilon (atomic, hash-chained log)   refuse if budget is gone
-  -> rewriter + executor (read-only DB, values clamped)   true numbers, never returned directly
-  -> noise (discrete Laplace, OS randomness)              scaled to sensitivity / epsilon
-  -> post-processing (clamp counts >= 0, AVG = sum/count) free, no privacy cost
-  -> response   (if anything fails after reserving: refund)
-```
+1. A hand-written lexer and parser read the SQL. The grammar is tiny, so anything unusual is rejected.
+2. The analyzer checks the query makes sense (real columns, no `user_id`) and works out how much one person could change the answer.
+3. If the same question was already answered for this researcher, the saved answer is returned for free, so repeating it gives nothing new to average.
+4. The budget ledger takes the privacy cost. If there isn't enough left, the answer is a 429 error.
+5. The query runs on a read-only database, with each value clamped to a fixed range.
+6. Noise is added, sized by how much one person can change the answer, divided by the privacy cost. Counts, sums and averages all work.
+7. If anything crashes after the budget was taken, it's refunded.
 
-**Privacy rules implemented**
+Each person keeps at most 2 rows in the data, which keeps the "one person can change it by this much" number small and known. The supported SQL is `SELECT` with `COUNT(*)`, `SUM`, `AVG`, simple `WHERE` conditions joined by `AND`, and `GROUP BY` on columns with a fixed list of values.
 
-| Piece | Rule |
-|---|---|
-| Contribution bounding | each person keeps at most k = 2 rows (applied when data is loaded) |
-| COUNT | sensitivity = k |
-| SUM | clamp each value to [lo, hi]; sensitivity = k · max(abs(lo), abs(hi)) |
-| AVG | released as noisy SUM / noisy COUNT; ε is split between the two |
-| GROUP BY | allowed only on columns with a public list of values; every group is returned, even empty ones |
-| Several numbers in one query | ε is divided between them (sequential composition) |
-| Noise | discrete Laplace (difference of two geometric variables), drawn with `secrets`, so counts stay whole numbers |
-| Repeats | identical queries return the stored answer for free, so noise cannot be averaged away |
+## Machine learning on noisy answers
 
-**Supported SQL (frozen grammar)**
-
-```
-SELECT select_list FROM patients [WHERE cond (AND cond)*] [GROUP BY col]
-aggregate := COUNT(*) | SUM(col) | AVG(col)
-cond      := col op literal      op: = != < <= > >=     literal: integer | 'string'
-```
-
-## Private machine learning
-
-A Naive Bayes classifier that predicts a patient's cost band is trained **using only Veil's noisy counts**. The trainer receives a function `ask(sql, epsilon)` and never sees the database. The model is built from privatized numbers, so it inherits the budget it spent (13 count queries).
+A Naive Bayes classifier predicts a patient's cost band using **only** Veil's noisy answers. It never sees the database, so it costs only the budget it spent.
 
 ![Privacy versus accuracy](docs/ml_tradeoff.png)
 
-- On the full dataset (176k rows) privacy is almost free: 66.1% accuracy at ε ≥ 0.5, the same as the non-private model (always guessing the most common class gives 62.6%).
-- Accuracy only drops at very small ε (58.3% at ε = 0.01).
-- On small datasets it costs a lot: at ε = 1 the model scores 52.3% on 1,000 rows, which is *worse than guessing*. Noise of a fixed size overwhelms small counts.
+With 176,000 rows, privacy costs almost nothing: 66.1% accuracy, the same as the non-private model. It only drops at very small privacy budgets (58.3% at 0.01). With small datasets, it hurts: on 1,000 rows it scores 52.3%, which is worse than just guessing the most common answer (62.6%). The noise doesn't shrink when the data does.
 
-## API
+## What testing found
 
-| Endpoint | Purpose |
-|---|---|
-| `POST /analysts` | create an analyst with a total ε budget (needs `X-Admin-Key`) |
-| `POST /query` | `{"sql": "...", "epsilon": 0.5}` with header `X-Analyst-Id` |
-| `GET /budget` | remaining ε for the analyst |
-| `GET /audit/verify` | checks the hash-chained audit log was not altered |
-| `GET /health` | liveness check |
+There are 139 tests. A few that matter:
+- For several query types, every person is removed from a small dataset one at a time, to check no answer moves more than the maths says it can.
+- 50 threads hit the budget at the same moment, and exactly the affordable number of requests get through.
+- A fuzzer throws random text at the parser.
+- One test found a real bug: a huge number in a query got past the checks and crashed the database driver after the budget was taken. The analyzer now rejects it, and the test stays.
 
-Errors: 400 bad or disallowed SQL, 401 missing analyst header, 403 bad admin key, 404 unknown analyst, 409 duplicate analyst, 422 invalid epsilon, 429 budget exhausted.
+## Try it
 
-```
-curl -s -X POST localhost:8000/query -H "X-Analyst-Id: shreya" -H "Content-Type: application/json" \
-  -d '{"sql":"SELECT COUNT(*) FROM patients WHERE age > 40","epsilon":0.5}'
-# {"epsilon_charged":0.5,"rows":[{"group":null,"values":{"count":86983}}],"cached":false}
-```
-
-## Testing (139 tests)
-
-- **Brute-force sensitivity oracle:** for 8 query shapes, remove each person from a small dataset one at a time and check no answer changes by more than the computed sensitivity.
-- **Statistical noise tests:** mean, variance against the exact formula, P(noise = 0), and the neighbour-ratio test (output probabilities differ by at most e^ε).
-- **Concurrency:** 50 threads hit the ledger and the HTTP API at once; exactly the affordable number succeed, the rest get 429, the audit chain still verifies.
-- **Fuzzing:** Hypothesis feeds random text and shuffled tokens to the parser; only clean errors are allowed.
-- **Security behaviour:** injection attempts are rejected without spending budget, failed queries are refunded, tampering with the audit log is detected, the database itself refuses overspending (CHECK constraint).
-- **Attacks and ML** are tests too, so the headline numbers above cannot silently regress.
-
-## Run it
-
-Tested on Python 3.14 (Linux / WSL).
+Tested on Python 3.14 (Linux and WSL).
 
 ```
 git clone https://github.com/maulele2006/veil-dp-gateway.git
 cd veil-dp-gateway
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m data.gen_data            # builds the synthetic patient database
-pytest -q                          # 139 tests
-python -m attacks.run_attacks      # reproduces the attack table
-python -m experiments.ml_curve     # reproduces the ML sweeps
-python -m experiments.make_plots   # redraws the charts in docs/
+python -m data.gen_data
+pytest -q
 VEIL_ADMIN_KEY=change-me uvicorn veil.api:create_app --factory --port 8000
 ```
 
-## Project layout
+Then open `http://localhost:8000/docs` to try the API in your browser. Create a researcher with `POST /analysts` (admin key in the `X-Admin-Key` header), then send queries to `POST /query` with an `X-Analyst-Id` header. `GET /budget` shows what's left and `GET /audit/verify` checks that the audit log hasn't been tampered with.
 
-```
-veil/lexer.py, parser.py, ast_nodes.py   SQL front end
-veil/catalog.py                          columns, roles, ranges, public value lists
-veil/analyzer.py                         validation and sensitivity
-veil/rewriter.py, executor.py            clamped queries on a read-only database
-veil/noise.py                            discrete Laplace noise
-veil/ledger.py, cache.py                 privacy budget, audit chain, query cache
-veil/pipeline.py, api.py                 end-to-end flow and FastAPI server
-veil/private_nb.py                       Naive Bayes trained through Veil
-data/gen_data.py                         synthetic patients with one planted target
-attacks/, experiments/, docs/            attack harness, ML sweeps, charts
-tests/                                   139 tests
-```
+To repeat the experiments: `python -m attacks.run_attacks`, `python -m experiments.ml_curve`, and `python -m experiments.make_plots`.
 
-## Limitations (honest list)
+## What it doesn't do
 
-- **Synthetic data.** Results come from generated patients, not real records.
-- **Identity is just an analyst ID.** There are no per-analyst API keys. Creating analysts needs an admin key, but anyone who knows an ID can spend that analyst's budget.
-- **Basic composition only.** Budgets add up linearly. Tighter accounting (advanced composition, zCDP) would allow more queries for the same guarantee.
-- **Rephrased queries pay again.** `age > 30` and `age >= 31` are different cache keys. This is correct (each costs budget) but means the cache only protects exact repeats.
-- **One table, fixed grammar, public column ranges.** The clamping bounds and group lists are assumed to be public knowledge.
-- **No side-channel defence.** Timing and error-message differences are not analysed.
-- **Single node.** The ledger is SQLite; scaling out needs a different store.
-- **ML accuracy is measured on the training data.** Acceptable here (about 100 parameters against about 170,000 rows) but not a held-out evaluation.
-- **Attacker accuracy is slightly optimistic for the attacker**, since it picks the best cutoff on the same samples it is scored on.
+- The data is made up. It isn't real patient records.
+- Researchers are identified only by an ID. A real system would give each one a key.
+- Budgets just add up. Smarter accounting would allow more queries for the same protection.
+- Rewording a question (`age > 30` versus `age >= 31`) counts as a new question and costs budget again.
+- It handles one table and a fixed set of SQL. It runs on one machine.
+- The ML accuracy is measured on the same data it learned from. That's fine for a model this small, but it isn't a proper held-out test.
 
-Built by Shreya Lele.
+## Where things are
+
+`veil/` has the lexer, parser, analyzer, noise, ledger, cache and API. `data/` makes the fake patients. `attacks/` and `experiments/` hold the attack and ML experiments. `tests/` has all the tests.
+
+Made by Shreya Lele.
