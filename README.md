@@ -47,7 +47,7 @@ With 176,000 rows, privacy costs almost nothing: 66.1% accuracy, the same as the
 
 ## What testing found
 
-There are 139 tests. A few that matter:
+There are 156 tests. A few that matter:
 - For several query types, every person is removed from a small dataset one at a time, to check no answer moves more than the maths says it can.
 - 50 threads hit the budget at the same moment, and exactly the affordable number of requests get through.
 - A fuzzer throws random text at the parser.
@@ -85,3 +85,15 @@ To repeat the experiments: `python -m attacks.run_attacks`, `python -m experimen
 `veil/` has the lexer, parser, analyzer, noise, ledger, cache and API. `data/` makes the fake patients. `attacks/` and `experiments/` hold the attack and ML experiments. `tests/` has all the tests.
 
 Made by Shreya Lele.
+
+## Asking in plain English (optional)
+
+`POST /ask` takes `{"question": "how many people are over 40?", "epsilon": 0.5}`.
+A language model turns the question into SQL, and that SQL then goes through the
+same parser, checks, privacy budget and noise as a normal `/query`.
+
+- The model only sees the column names and allowed values, never any data.
+- Its output is treated as untrusted. If Veil rejects it, nothing is spent.
+- The response includes the generated `sql`, so you can see what was actually asked.
+- Set `ANTHROPIC_API_KEY` (and optionally `VEIL_LLM_MODEL`) to turn it on. Without a key, `/ask` returns an error and `/query` works as before.
+- One thing to know: the question text itself is sent to the model provider.
